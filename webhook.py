@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import requests
 
 SARVAM_URL = "https://api.sarvam.ai/translate"
-SARVAM_MODEL = "mayura:v1"  # not covers all 22 languages incl. Nepali + Urdu
+SARVAM_MODEL = "sarvam-translate:v1"  # covers all 22 languages incl. Nepali + Urdu
 SOURCE_LANG = "en-IN"
 MAX_CHARS = 1900  # Sarvam caps at 2000 per request; leave a little headroom
 
