@@ -18,6 +18,7 @@ Required environment variables:
   TELEGRAM_CHAT_ID_UR    - Urdu channel
   TELEGRAM_CHAT_ID_NE    - Nepali channel
   TELEGRAM_CHAT_ID_BN    - Bengali channel
+  TELEGRAM_CHAT_ID_TA    - Tamil channel
 """
 
 import json
@@ -38,6 +39,7 @@ TARGET_LANGS = {
     "ur": "ur-IN",  # Urdu
     "ne": "ne-IN",  # Nepali
     "bn": "bn-IN",  # Bengali
+    "ta": "ta-IN",  # Tamil
 }
 
 
@@ -47,8 +49,8 @@ def target_channels() -> dict:
         "ur": os.environ["TELEGRAM_CHAT_ID_UR"],
         "ne": os.environ["TELEGRAM_CHAT_ID_NE"],
         "bn": os.environ["TELEGRAM_CHAT_ID_BN"],
+        "ta": os.environ["TELEGRAM_CHAT_ID_TA"],
     }
-
 
 def _chunk(text: str, size: int = MAX_CHARS) -> list[str]:
     """Split long text on paragraph boundaries where possible, so each
