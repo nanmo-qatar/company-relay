@@ -4,7 +4,7 @@ Powered by Sarvam AI (purpose-built for Indian languages).
 ------------------------------------------------------------------------
 The boss posts in English in one "source" channel. This webhook fires
 the moment that happens, translates the message into Hindi, Urdu,
-Nepali, and Bengali, and posts each version to its own dedicated
+Nepali, Bengali, and Tamil, and posts each version to its own dedicated
 channel -- instantly, no polling.
 
 Uses Sarvam's sarvam-translate:v1 model, which covers all 22 scheduled
@@ -24,7 +24,9 @@ Required environment variables:
 import json
 import os
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
 
@@ -42,6 +44,9 @@ TARGET_LANGS = {
     "ta": "ta-IN",  # Tamil
 }
 
+# How many recent update_ids to remember for duplicate detection.
+SEEN_LIMIT = 500
+
 
 def target_channels() -> dict:
     return {
@@ -51,6 +56,7 @@ def target_channels() -> dict:
         "bn": os.environ["TELEGRAM_CHAT_ID_BN"],
         "ta": os.environ["TELEGRAM_CHAT_ID_TA"],
     }
+
 
 def _chunk(text: str, size: int = MAX_CHARS) -> list[str]:
     """Split long text on paragraph boundaries where possible, so each
@@ -147,6 +153,32 @@ def send_to_channel(chat_id: str, text: str, media: list[dict]) -> None:
                 print(f"Extra media failed, skipping: {e}", file=sys.stderr)
 
 
+# ---------------------------------------------------------------------
+# Duplicate suppression
+#
+# Telegram resends an update when it doesn't receive a prompt 200 OK.
+# Before this guard existed, a slow reply made Telegram retry and every
+# channel received the same announcement twice. Remembering the recent
+# update_ids means a retry is recognised and dropped.
+# ---------------------------------------------------------------------
+
+_seen_updates: "OrderedDict[int, bool]" = OrderedDict()
+_seen_lock = threading.Lock()
+
+
+def already_handled(update_id) -> bool:
+    """Return True if this update_id has been processed already."""
+    if update_id is None:
+        return False
+    with _seen_lock:
+        if update_id in _seen_updates:
+            return True
+        _seen_updates[update_id] = True
+        while len(_seen_updates) > SEEN_LIMIT:
+            _seen_updates.popitem(last=False)  # drop the oldest
+    return False
+
+
 def process_update(update: dict) -> None:
     post = update.get("channel_post")
     if not post:
@@ -162,8 +194,10 @@ def process_update(update: dict) -> None:
         return  # nothing to translate (e.g. a sticker with no caption)
 
     media = extract_media(post)
+    channels = target_channels()
+    print(f"relaying announcement ({len(text)} chars) to {len(channels)} channels")
 
-    for lang_key, chat_id in target_channels().items():
+    for lang_key, chat_id in channels.items():
         try:
             translated = translate(text, lang_key)
         except Exception as e:
@@ -171,22 +205,58 @@ def process_update(update: dict) -> None:
             translated = text  # fall back to the original rather than dropping it
         try:
             send_to_channel(chat_id, translated, media)
+            print(f"posted to {lang_key} channel")
         except Exception as e:
             print(f"Send to {lang_key} channel failed: {e}", file=sys.stderr)
 
+    print("relay complete")
+
+
+def run_update(update: dict) -> None:
+    """Wrapper so a crash in a worker thread is logged, not swallowed."""
+    try:
+        process_update(update)
+    except Exception as e:
+        print(f"webhook error: {e}", file=sys.stderr)
+
 
 class Handler(BaseHTTPRequestHandler):
+    def _ack(self) -> None:
+        """Reply 200 straight away so Telegram never retries.
+
+        Translating five languages takes far longer than Telegram is
+        willing to wait. Answering first and working afterwards is what
+        stops duplicate announcements.
+        """
+        body = b'{"ok":true}'
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the client hung up early; the work still goes ahead
+
     def do_POST(self):
         length = int(self.headers.get("content-length", 0))
         body = self.rfile.read(length)
+
+        self._ack()
+
         try:
-            process_update(json.loads(body))
+            update = json.loads(body)
         except Exception as e:
-            print(f"webhook error: {e}", file=sys.stderr)
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(b'{"ok":true}')
+            print(f"bad webhook payload: {e}", file=sys.stderr)
+            return
+
+        update_id = update.get("update_id")
+        if already_handled(update_id):
+            print(f"duplicate update {update_id} ignored")
+            return
+
+        threading.Thread(target=run_update, args=(update,), daemon=True).start()
 
     def do_GET(self):
         self.send_response(200)
@@ -201,4 +271,4 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8080))
     print(f"Company relay listening on port {port}")
-    HTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
